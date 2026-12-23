@@ -1,4 +1,5 @@
 """Measure fresh CLI subprocesses. Publish timings only, never process data."""
+import argparse
 import csv
 import json
 import random
@@ -10,6 +11,9 @@ from pathlib import Path
 
 from verify import BINARY, listener
 
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--baseline", type=Path, help="compare another Portwho binary using --lsof")
+args = parser.parse_args()
 root = Path(__file__).resolve().parents[1]
 rng = random.Random(42)
 writer = csv.writer(sys.stdout, lineterminator="\n")
@@ -24,6 +28,9 @@ with listener(root) as (pid, port):
         }
         if sys.platform.startswith("linux"):
             commands["ss"] = ["ss", "-H", "-ltnp"] + (["sport", "=", str(port)] if single else [])
+            commands["portwho-lsof"] = [BINARY, "--lsof", *commands["portwho"][1:]]
+        if args.baseline:
+            commands["baseline-lsof"] = [args.baseline.resolve(), "--lsof", *commands["portwho"][1:]]
         names = list(commands)
         samples = {name: [] for name in names}
         for iteration in range(22):
@@ -32,7 +39,7 @@ with listener(root) as (pid, port):
                 start = time.perf_counter_ns()
                 data = subprocess.check_output(commands[name])
                 ns = time.perf_counter_ns() - start
-                if name == "portwho":
+                if name in ("portwho", "portwho-lsof", "baseline-lsof"):
                     assert any(row["pid"] == pid and row["port"] == port
                                and row["project"] == str(root) for row in json.loads(data))
                 elif name == "lsof":

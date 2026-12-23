@@ -42,7 +42,7 @@ blood build --release -o portwho
 ./portwho --help
 ```
 
-Linux uses iproute2's `ss` with `/proc`, falling back to `lsof` when `ss` is missing. macOS uses the system `lsof`. Portwho runs the system tools directly and handles owner checks, project discovery, filtering and formatting in Blood.
+Linux uses iproute2's `ss` with `/proc`, falling back to `lsof` when `ss` is missing. macOS uses the system `lsof`. This checkout looks up working directories only for matching processes, using procfs on Linux and a small C adapter for `proc_pidinfo` on macOS. If the process exits or its directory is inaccessible, the working directory is unavailable. Portwho runs the system tools directly and handles owner checks, project discovery, filtering and formatting in Blood.
 
 ## Usage
 
@@ -70,6 +70,14 @@ Results reflect a snapshot. Permissions and namespaces limit what the OS exposes
 Run `blood check`, `blood lint`, `blood test`, build the release, then run `python3 scripts/verify.py`. The latter requires Git and Python 3, plus both `ss` and `lsof` on Linux. It opens temporary loopback listeners in separate Git worktrees, compares PID, directory and filter results against the actual processes, checks an idle socket and checks manifest fallback. The temporary servers exit when the test closes their stdin.
 
 ## Timing the workflow
+
+### Linux lsof fallback
+
+In a [21-round comparison](benchmarks/linux-lsof.csv) on Linux x86-64, switching from a second `lsof` call to direct directory lookup reduced median wall time from 302.110 to 157.884 ms for one port and from 358.178 to 160.299 ms for all listeners. Both builds used Blood 0.0.19 with a generic CPU target. The default Linux backend still uses `ss`. These results apply to the fallback only.
+
+To reproduce, build revision `a32c0f5` separately and pass its binary to `python3 scripts/benchmark.py --baseline /path/to/old/portwho`. The benchmark randomizes execution order and checks the listener PID, port and project for both versions.
+
+### Earlier measurements
 
 On Apple silicon with macOS 27.2.1, Portwho v0.1.0 took a median of 126.2 ms for one port and 142.9 ms for all listeners. The corresponding `lsof` medians were 73.0 ms and 72.7 ms. Portwho uses `lsof` on macOS and adds project lookup and JSON formatting.
 

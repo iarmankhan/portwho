@@ -5,8 +5,7 @@ priv fn command(program: str, args: Vec<str>, allow_missing: bool) -> str needs 
     for arg in args { std.sys.arg(mut cmd, arg) }
     let out = std.sys.Process.run_status(cmd)?
     if out.status == (std.sys.Exit.Code { code: 0 }) { return out.stdout }
-    // lsof returns 1 for an empty selection and also when some requested
-    // PIDs exit before the second lookup. Keep the remaining cwd records.
+    // lsof returns 1 for an empty selection.
     if allow_missing && out.status == (std.sys.Exit.Code { code: 1 }) && out.stderr.is_empty() {
         return out.stdout
     }
@@ -80,38 +79,45 @@ pub fn linux_listeners(port: u64, details: bool) -> Vec<Listener> needs { std.sy
     rows
 }
 
-pub fn lsof_listeners(port: u64, details: bool) -> Vec<Listener> needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+pub extern service ProcessDirectory {
+    fn cwd(pid: u64, mut path: [u8]) -> u64 = "portwho_cwd"
+}
+
+priv fn working_directory(pid: u64, procfs: bool) -> Option<str> needs { ProcessDirectory, std.sys.Fs } {
+    if procfs {
+        return try { .Some(std.sys.Fs.read_link("/proc/$pid/cwd")?) } catch { std.sys.IoError { .. } => .None, }
+    }
+    let buf = std.bytes.Bytes.zeroed(1024)
+    let n = ProcessDirectory.cwd(pid, mut buf.slice_mut(0, 1024))
+    if n == 0 { return .None }
+    try { .Some(std.text.from_utf8_slice(buf.view_range(0, n))?) } catch {
+        std.Malformed { .. } => .None,
+    }
+}
+
+pub fn lsof_listeners(port: u64, details: bool) -> Vec<Listener> needs { std.sys.Process, std.sys.Fs, ProcessDirectory } fails { std.sys.IoError } {
     let rows: Vec<Listener> = []
     let filter = if port == 0 { "-iTCP" } else { "-iTCP:$port" }
     let program = if exists("/usr/sbin/lsof") { "/usr/sbin/lsof" } else { "/usr/bin/lsof" }
     let output = command(program, ["-w", "-nP", filter, "-sTCP:LISTEN", "-F0pcn"], true)?
     let pid: u64 = 0
     let name = ""
-    let pids: Vec<str> = []
+    let procfs = details && exists("/proc/self")
+    let cwd = ""
     for field in output.split("\x00") {
         let s = if field.starts_with("\n") { field[1..].clone() } else { field.clone() }
         if s.starts_with("p") {
             pid = number(s[1..])
             name = ""
-            if pid > 0 { pids.push("$pid") }
+            if details && pid > 0 { cwd = working_directory(pid, procfs) ?? "" }
         } else if s.starts_with("c") { name = s[1..].clone() }
         else if s.starts_with("n") && pid > 0 {
             let row = listener(s[1..], pid)
             if row.port == 0 || (port > 0 && row.port != port) { continue }
             row.process = name.clone()
+            row.cwd = cwd.clone()
             rows.push(move row)
         }
-    }
-    if !details || rows.is_empty() { return rows }
-    let dirs = command(program, ["-w", "-nP", "-a", "-p", std.text.join(pids, ","), "-d", "cwd", "-F0pn"], true)?
-    let roots = Map.new<u64, str>()
-    for field in dirs.split("\x00") {
-        let s = if field.starts_with("\n") { field[1..].clone() } else { field.clone() }
-        if s.starts_with("p") { pid = number(s[1..]) }
-        else if s.starts_with("n/") { roots.insert(pid, s[1..].clone()) }
-    }
-    for row in mut rows {
-        row.cwd = roots.lookup(row.pid) ?? ""
     }
     rows
 }

@@ -2,4 +2,8 @@ Package {
     name: "portwho"
     version: "0.1.0"
     entry: "portwho.main"
+    ffi: Ffi {
+        symbols: ["portwho_cwd"]
+        common: Link { c_sources: ["cwd.c"] }
+    }
 }
