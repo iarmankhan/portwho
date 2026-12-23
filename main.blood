@@ -22,13 +22,23 @@ priv fn exists(path: str) -> bool needs { std.sys.Fs } {
     try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false, }
 }
 
+priv fn checkout(dir: str) -> bool needs { std.sys.Fs } {
+    let path = std.path.join(dir, ".git")
+    let info = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return false, }
+    // A linked Git worktree has a .git file. An empty .git directory is not a checkout.
+    match info.kind {
+        .File => info.len > 0,
+        .Dir => exists(std.path.join(path, "HEAD")),
+        _ => false,
+    }
+}
+
 priv fn project_root(dir: str) -> str needs { std.sys.Fs } {
     if !dir.starts_with("/") { return "" }
     let here = dir.clone()
     let fallback = ""
     while here != "/" && !here.is_empty() {
-        // A linked Git worktree has a .git file instead of a directory.
-        if exists(std.path.join(here, ".git")) { return here }
+        if checkout(here) { return here }
         if fallback.is_empty() {
             for file in ["package.json", "Cargo.toml", "go.mod", "package.blood", "pyproject.toml"] {
                 if exists(std.path.join(here, file)) {
