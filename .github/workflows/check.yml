@@ -1,5 +1,18 @@
 name: Compatibility
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '.github/**'
+      - 'benchmarks/**'
+      - '**.md'
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Full commit SHA of the release to verify on Apple silicon
+        required: true
+        type: string
 concurrency:
   group: portwho-${{ github.ref }}
   cancel-in-progress: true
@@ -10,13 +23,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-26]
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["macos-15"]' || '["ubuntu-24.04", "ubuntu-24.04-arm", "macos-26"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          ref: ${{ inputs.revision || github.sha }}
+      - name: Confirm exact release revision
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          SHA: ${{ inputs.revision }}
+        run: test "$(git rev-parse HEAD)" = "$SHA"
       - name: Install Blood 0.0.19
         run: |
           curl -fsSL --retry 3 https://raw.githubusercontent.com/anomalyco/blood/2d107f137191b2c89b36998034017627a48fbf34/tools/install/install.sh -o "$RUNNER_TEMP/install.sh"
