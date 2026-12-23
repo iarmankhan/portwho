@@ -1,19 +1,28 @@
 # Portwho
 
-See which project owns a listening TCP port. Run `portwho --here` from any subdirectory to isolate the current Git worktree, even when multiple agents run identical dev servers.
+Port 3000 already in use? Run `portwho 3000` to see the process, project, Git branch, PID and uptime. Press **K** to review what will stop, then **Y** to confirm. Press **O** to open the project folder or **Q** to leave everything running.
 
-```console
-$ portwho --here
-PORT   PID      PROCESS  ADDRESS    PROJECT
-33255  3556505  python3  127.0.0.1  docs-preview
-57537  3556505  python3  127.0.0.1  docs-preview
-$ portwho 33255 --pid
-3556505
+```sh
+portwho                 # Browse local TCP listeners
+portwho watch --here    # Watch this checkout as dev servers come and go
+portwho free 3000       # Review and stop the process using port 3000
+portwho next 3000       # Find a port without stopping anything
 ```
 
-Captured from a local fixture with two sockets in one Python process. Portwho only inspects local listeners. It never signals a process or requires root.
+In the dashboard, use **↑ ↓** to move, **/** to search, **Enter** to apply, **Esc** to clear and **R** to refresh. Search matches ports, PIDs, addresses, process names and paths. Piping output keeps the plain table. Use `--json` or `--pid` in scripts.
 
 ## Install
+
+Build the interactive version from source with [Blood](https://blood-lang.org/) 0.0.19.
+
+```sh
+git clone https://github.com/iarmankhan/portwho.git
+cd portwho
+blood build --release -o portwho
+./portwho --help
+```
+
+The packaged v0.1.0 release supports read-only inspection. For the dashboard and stop commands, use the source build above.
 
 On Apple silicon (macOS 15+) or Linux x86-64 or ARM64, install from [the Homebrew tap](https://github.com/iarmankhan/homebrew-tap/blob/main/Formula/portwho.rb).
 
@@ -35,20 +44,19 @@ export PATH="$HOME/.local/bin:$PATH"
 portwho --version
 ```
 
-Alternatively, build from source with [Blood](https://blood-lang.org/) 0.0.19 from the checkout.
-
-```sh
-blood build --release -o portwho
-./portwho --help
-```
-
 Linux uses iproute2's `ss` with `/proc`, falling back to `lsof` when `ss` is missing. macOS uses the system `lsof`. This checkout looks up working directories only for matching processes, using procfs on Linux and a small C adapter for `proc_pidinfo` on macOS. If the process exits or its directory is inaccessible, the working directory is unavailable. Portwho runs the system tools directly and handles owner checks, project discovery, filtering and formatting in Blood.
 
 ## Usage
 
 | Command | Result |
 | --- | --- |
-| `portwho` | All visible listening TCP sockets |
+| `portwho` | Browse visible listening TCP sockets |
+| `portwho watch` | Refresh the dashboard every second |
+| `portwho kill 3000 8080` | Review all owners of both ports and send SIGTERM once per process |
+| `portwho free 3000` | Alias for `portwho kill 3000` |
+| `portwho kill --here` | Review every visible listener in the current project |
+| `portwho kill 3000 --force` | Confirm a SIGKILL, which skips graceful shutdown |
+| `portwho next 3000` | Print the first bindable TCP port at or above 3000 |
 | `portwho 3000 --full` | Owners of port 3000 with full project paths |
 | `portwho --here` | Current Git worktree or package only |
 | `portwho --project ../frontend --json` | Structured results for another checkout |
@@ -57,17 +65,25 @@ Linux uses iproute2's `ss` with `/proc`, falling back to `lsof` when `ss` is mis
 
 Project filters accept existing directories, resolve symlinks and match the exact project root. They fail if no project can be identified. Choose one output option from `--json`, `--pid` and `--full`. A successful empty query returns `[]` in JSON or no lines in PID mode. An empty result cannot establish that a port is available to bind.
 
+## What stops when you press K?
+
+Portwho stops the **whole process**. The review lists its other visible listening ports too. In the dashboard, K selects one owner. A command like `portwho free 3000` selects all visible owners of that port. Add `--here` to restrict the selection to this checkout. A project may include databases and other long-running services. Review the PIDs and paths before confirming.
+
+Stop commands require an interactive terminal and a fresh Y keypress, even with `--force`. Portwho refuses root, other users’ processes, its ancestors and unknown owners. It checks the selected listeners and process start times again after confirmation. Linux needs pidfd support. macOS checks the process immediately before signaling it, leaving a small race if a PID is reused. A batch can partially complete if a process changes during signaling.
+
+After sending the signal, Portwho waits up to about 1.5 seconds and tries binding each requested port on the supported IPv4 and IPv6 wildcard addresses. It never escalates automatically. A supervisor can restart a server, and recently closed connections can delay reuse. The same probe powers `next`. It does not reserve the port.
+
 ## Reading the results
 
 The table shows port, PID, process name, bind address and project directory name. Use `--full` to disambiguate checkouts with identical names. Portwho walks upward from each working directory to the nearest `.git` marker, including worktree and submodule files. Outside Git it uses the nearest `package.json`, `Cargo.toml`, `go.mod`, `package.blood` or `pyproject.toml` directory. The table falls back to the working directory.
 
-JSON contains one object per visible socket owner with numeric `port` and `pid`, plus `address`, `process`, `cwd` and `project`. On Linux the ss backend verifies each PID and file descriptor against the socket inode in procfs. Unverified owners have PID 0 in JSON and are omitted from PID mode. An empty project means the working directory had no recognized marker. An empty or dash value means metadata is unavailable. An unused port exits 0. Invalid arguments exit 2, backend failures exit 1.
+JSON contains one object per visible socket owner with numeric `port` and `pid`, plus `address`, `process`, `cwd` and `project`. On Linux the ss backend verifies each PID and file descriptor against the socket inode in procfs. Unverified owners have PID 0 in JSON and are omitted from PID mode. An empty project means the working directory had no recognized marker. An empty or dash value means metadata is unavailable. Inspecting an unused port exits 0. A cancelled stop or unconfirmed release exits 1. Invalid arguments exit 2, backend failures exit 1.
 
 Results reflect a snapshot. Permissions and namespaces limit what the OS exposes. Processes can exit or change directories during the scan. The working directory is a clue about ownership and can differ from the actual source tree. Output contains local paths and process names, so review it before sharing.
 
 ## Verification
 
-Run `blood check`, `blood lint`, `blood test`, build the release, then run `python3 scripts/verify.py`. The latter requires Git and Python 3, plus both `ss` and `lsof` on Linux. It opens temporary loopback listeners in separate Git worktrees, compares PID, directory and filter results against the actual processes, checks an idle socket and checks manifest fallback. The temporary servers exit when the test closes their stdin.
+Run `blood check`, `blood lint`, `blood test`, build the release, then run `python3 scripts/verify.py`. The latter requires Git and Python 3, plus both `ss` and `lsof` on Linux. It opens temporary loopback listeners in separate Git worktrees, compares PID, directory and filter results against the actual processes, checks an idle socket and checks manifest fallback. The interactive checks use disposable servers in temporary project directories to exercise search, watch, cancellation, graceful and forced stops, and a listener disappearing during review.
 
 ## Timing the workflow
 
