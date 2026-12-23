@@ -13,6 +13,17 @@ In the dashboard, use **↑ ↓** to move, **/** to search, **Enter** to apply, 
 
 ## Install
 
+On Apple silicon (macOS 15+) or Linux x86-64 or ARM64, install from [the Homebrew tap](https://github.com/iarmankhan/homebrew-tap/blob/main/Formula/portwho.rb).
+
+```sh
+brew install iarmankhan/tap/portwho
+portwho --version
+```
+
+Already installed? Run `brew update && brew upgrade iarmankhan/tap/portwho`. The interactive commands require v0.2.0 or later.
+
+### Build from source
+
 Build the interactive version from source with [Blood](https://blood-lang.org/) 0.0.19.
 
 ```sh
@@ -22,24 +33,15 @@ blood build --release -o portwho
 ./portwho --help
 ```
 
-The packaged v0.1.0 release supports read-only inspection. For the dashboard and stop commands, use the source build above.
-
-On Apple silicon (macOS 15+) or Linux x86-64 or ARM64, install from [the Homebrew tap](https://github.com/iarmankhan/homebrew-tap/blob/main/Formula/portwho.rb).
-
-```sh
-brew install iarmankhan/tap/portwho
-portwho --version
-```
-
 ### Manual installation
 
 Get the archive and matching `.sha256` for your platform from [GitHub Releases](https://github.com/iarmankhan/portwho/releases). Use `macos-arm64` on Apple silicon. The Linux builds target Ubuntu 24.04 or compatible glibc systems. For example, on Linux x86-64, run these commands from the download directory.
 
 ```sh
-shasum -a 256 -c portwho-0.1.0-linux-x86_64.sha256
-tar -xzf portwho-0.1.0-linux-x86_64.tar.gz
+shasum -a 256 -c portwho-0.2.0-linux-x86_64.sha256
+tar -xzf portwho-0.2.0-linux-x86_64.tar.gz
 mkdir -p "$HOME/.local/bin"
-install -m 755 portwho-0.1.0-linux-x86_64/portwho "$HOME/.local/bin/"
+install -m 755 portwho-0.2.0-linux-x86_64/portwho "$HOME/.local/bin/"
 export PATH="$HOME/.local/bin:$PATH"
 portwho --version
 ```
@@ -88,6 +90,8 @@ Run `blood check`, `blood lint`, `blood test`, build the release, then run `pyth
 ## Timing the workflow
 
 ### Apple silicon
+
+On macOS 27.2.1, the v0.2.0 binary took a median of 76.418 ms for one port and 76.034 ms for all listeners across 21 rounds. Plain `lsof` took 74.945 ms and 74.910 ms respectively. The benchmark measures JSON queries, including process and project lookup. It excludes interactive input and shutdown time.
 
 On an Apple silicon Mac, replacing the second `lsof` call with `proc_pidinfo` reduced median wall time by 39% for one port and 47% for all listeners. The last column shows plain `lsof` during the updated run. Portwho also resolves the project and formats JSON.
 
