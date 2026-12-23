@@ -15,6 +15,15 @@ Captured from a local fixture with two sockets in one Python process. Portwho on
 
 ## Install
 
+On Linux x86-64 or ARM64, install from [the Homebrew tap](https://github.com/iarmankhan/homebrew-tap/blob/main/Formula/portwho.rb).
+
+```sh
+brew install iarmankhan/tap/portwho
+portwho --version
+```
+
+### Manual installation
+
 Get the archive and matching `.sha256` for your platform from [GitHub Releases](https://github.com/iarmankhan/portwho/releases). The Linux builds target Ubuntu 24.04 or compatible glibc systems. For example, on Linux x86-64, run these commands from the download directory.
 
 ```sh
