@@ -1,0 +1,63 @@
+namespace portwho
+
+priv fn cell(value: str) -> str {
+    if value.is_empty() { return "-" }
+    for ch in value.chars() {
+        if ch < 32 || (ch >= 127 && ch <= 159) {
+            let b = std.bytes.Bytes.new()
+            std.json.push_str_with(mut b, value, std.json.PutStrOptions { escape_del: true, escape_non_ascii: true })
+            return try { b.to_str()? } catch { std.Malformed { .. } => "-", }
+        }
+    }
+    value.clone()
+}
+
+priv fn column(mut output: str, value: str, width: u64) {
+    output.push(value)
+    let used = std.text.str_width(value)
+    if used < width {
+        for i in used..width { output.push(" ") }
+    }
+    output.push("  ")
+}
+
+priv fn table(rows: Vec<Listener>, full: bool) -> str {
+    if rows.is_empty() { return "No matching TCP listeners.\n" }
+    let process_width: u64 = 7
+    let address_width: u64 = 7
+    for row in rows {
+        process_width = std.num.max(process_width, std.text.str_width(cell(row.process)))
+        address_width = std.num.max(address_width, std.text.str_width(cell(row.address)))
+    }
+    let output = ""
+    column(mut output, "PORT", 5)
+    column(mut output, "PID", 7)
+    column(mut output, "PROCESS", process_width)
+    column(mut output, "ADDRESS", address_width)
+    output.push("PROJECT\n")
+    for row in rows {
+        let pid = if row.pid == 0 { "-" } else { "${row.pid}" }
+        let root = if row.project.is_empty() { row.cwd } else { row.project }
+        let dir = if full { root.clone() } else {
+            try { std.path.file_name(root)? } catch { std.NotFound { .. } => root.clone(), }
+        }
+        column(mut output, "${row.port}", 5)
+        column(mut output, pid, 7)
+        column(mut output, cell(row.process), process_width)
+        column(mut output, cell(row.address), address_width)
+        output.push(cell(dir))
+        output.push("\n")
+    }
+    output
+}
+
+priv fn pids(rows: Vec<Listener>) -> str {
+    let output = ""
+    let seen = Set.new<u64>()
+    for row in rows {
+        if row.pid > 0 && seen.insert(row.pid) {
+            output.push("${row.pid}\n")
+        }
+    }
+    output
+}

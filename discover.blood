@@ -1,11 +1,15 @@
 namespace portwho
 
-priv fn command(program: str, args: Vec<str>, empty_ok: bool) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+priv fn command(program: str, args: Vec<str>, allow_missing: bool) -> str needs { std.sys.Process } fails { std.sys.IoError } {
     let cmd = std.sys.command(program)
     for arg in args { std.sys.arg(mut cmd, arg) }
     let out = std.sys.Process.run_status(cmd)?
     if out.status == (std.sys.Exit.Code { code: 0 }) { return out.stdout }
-    if empty_ok && out.status == (std.sys.Exit.Code { code: 1 }) && out.stderr.is_empty() && out.stdout.is_empty() { return "" }
+    // lsof returns 1 for an empty selection and also when some requested
+    // PIDs exit before the second lookup. Keep the remaining cwd records.
+    if allow_missing && out.status == (std.sys.Exit.Code { code: 1 }) && out.stderr.is_empty() {
+        return out.stdout
+    }
     fail std.sys.IoError { kind: .Invalid, path: program.clone() }
 }
 
@@ -16,8 +20,34 @@ priv fn listener(endpoint: str, pid: u64) -> Listener {
     Listener { address: endpoint[..split - 1].clone(), port: number(endpoint[split..]), pid: pid }
 }
 
-pub fn linux_listeners(port: u64) -> Vec<Listener> needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
-    let args: Vec<str> = ["-H", "-ltnp"]
+// Process names in ss output are not escaped. Treat PID/FD text as a hint
+// until the descriptor points at this exact listening socket in procfs.
+priv fn confirmed_owners(line: str) -> Set<u64> needs { std.sys.Fs } {
+    let owners = Set.new<u64>()
+    let parts = line.split(" ino:")
+    if parts.len() < 2 { return owners }
+    let inode = number(parts[parts.len() - 1].split(" ")[0])
+    if inode == 0 { return owners }
+    let records = line.split("\",pid=")
+    for i in 1..records.len() {
+        let record = records[i]
+        let split = try { record.find(",fd=")? } catch { std.NotFound { .. } => continue, }
+        let pid = number(record[..split])
+        if pid == 0 || owners.contains(pid) { continue }
+        let tail = record[split + 4..]
+        let end = try { tail.find(")")? } catch { std.NotFound { .. } => continue, }
+        let fd = number(tail[..end])
+        if fd == 0 && tail[..end] != "0" { continue }
+        let link = try { std.sys.Fs.read_link("/proc/$pid/fd/$fd")? } catch {
+            std.sys.IoError { .. } => continue,
+        }
+        if link == "socket:[$inode]" { let _fresh = owners.insert(pid) }
+    }
+    owners
+}
+
+pub fn linux_listeners(port: u64, details: bool) -> Vec<Listener> needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let args: Vec<str> = ["-H", "-ltnpe"]
     if port > 0 { args.push("sport"); args.push("="); args.push("$port") }
     let rows: Vec<Listener> = []
     let ss = if exists("/usr/bin/ss") { "/usr/bin/ss" } else { "/bin/ss" }
@@ -32,17 +62,12 @@ pub fn linux_listeners(port: u64) -> Vec<Listener> needs { std.sys.Process, std.
             if pos == 4 { endpoint = field.clone(); break }
         }
         if endpoint.is_empty() { continue }
-        let owners = Set.new<u64>()
-        let parts = line.split(",pid=")
-        for i in 1..parts.len() {
-            let pid = number(parts[i].split(",")[0])
-            if pid > 0 { let _fresh = owners.insert(pid) }
-        }
+        let owners = confirmed_owners(line)
         if owners.is_empty() { let _fresh = owners.insert(0) }
         for pid in owners.items_view() {
             let row = listener(endpoint, pid)
             if row.port == 0 || (port > 0 && row.port != port) { continue }
-            if pid != 0 {
+            if details && pid != 0 {
                 row.cwd = try { std.sys.Fs.read_link("/proc/$pid/cwd")? } catch { std.sys.IoError { .. } => "-", }
                 row.process = try { std.sys.Fs.read_text("/proc/$pid/comm")?.trim() } catch {
                     std.sys.IoError { .. } => "-",
@@ -55,7 +80,7 @@ pub fn linux_listeners(port: u64) -> Vec<Listener> needs { std.sys.Process, std.
     rows
 }
 
-pub fn lsof_listeners(port: u64) -> Vec<Listener> needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+pub fn lsof_listeners(port: u64, details: bool) -> Vec<Listener> needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
     let rows: Vec<Listener> = []
     let filter = if port == 0 { "-iTCP" } else { "-iTCP:$port" }
     let program = if exists("/usr/sbin/lsof") { "/usr/sbin/lsof" } else { "/usr/bin/lsof" }
@@ -77,7 +102,7 @@ pub fn lsof_listeners(port: u64) -> Vec<Listener> needs { std.sys.Process, std.s
             rows.push(move row)
         }
     }
-    if rows.is_empty() { return rows }
+    if !details || rows.is_empty() { return rows }
     let dirs = command(program, ["-w", "-nP", "-a", "-p", std.text.join(pids, ","), "-d", "cwd", "-F0pn"], true)?
     let roots = Map.new<u64, str>()
     for field in dirs.split("\x00") {
