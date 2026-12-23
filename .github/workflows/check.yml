@@ -1,5 +1,8 @@
 name: Compatibility
 on: [push, pull_request]
+concurrency:
+  group: portwho-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -17,7 +20,7 @@ jobs:
       - name: Install Blood 0.0.19
         run: |
           curl -fsSL --retry 3 https://raw.githubusercontent.com/anomalyco/blood/2d107f137191b2c89b36998034017627a48fbf34/tools/install/install.sh -o "$RUNNER_TEMP/install.sh"
-          echo "2e2c0e901fda87443130bc45e69678974c581a466e645b441b3dc0d0dfe44ab8  $RUNNER_TEMP/install.sh" | sha256sum -c -
+          echo "2e2c0e901fda87443130bc45e69678974c581a466e645b441b3dc0d0dfe44ab8  $RUNNER_TEMP/install.sh" | shasum -a 256 -c -
           sh "$RUNNER_TEMP/install.sh" --version 0.0.19
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - name: Build
