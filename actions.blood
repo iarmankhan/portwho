@@ -1,0 +1,106 @@
+namespace portwho
+
+priv fn next_port(start: u64) -> u8 needs { std.sys.Stdio, ProcessDirectory } fails { std.sys.IoError } {
+    for port in start..65536 {
+        let status = ProcessDirectory.available(port)
+        if status == 1 { std.sys.Stdio.write_out("$port\n")?; return 0 }
+        if status != 0 { std.sys.Stdio.eprintln("portwho: bind probe failed on port $port"); return 1 }
+    }
+    std.sys.Stdio.eprintln("portwho: no available TCP port from $start to 65535")
+    1
+}
+
+priv fn stop_selection(ports: Vec<u64>, project: str, force: bool, use_lsof: bool) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, ProcessDirectory } fails { std.sys.IoError } {
+    let rows = scan(0, project, use_lsof, true)?
+    let selected: Vec<Listener> = []
+    let found = Set.new<u64>()
+    for row in move rows {
+        if ports.is_empty() || ports.contains(row.port) {
+            let _added = found.insert(row.port)
+            selected.push(move row)
+        }
+    }
+    for n in ports {
+        if !found.contains(n) {
+            std.sys.Stdio.eprintln("portwho: no matching listener on port $n. Nothing stopped.")
+            return 1
+        }
+    }
+    return stop_rows(selected, force, use_lsof)?
+}
+
+priv fn stop_rows(rows: Vec<Listener>, force: bool, use_lsof: bool) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, ProcessDirectory } fails { std.sys.IoError } {
+    if rows.is_empty() { std.sys.Stdio.eprintln("portwho: no matching listeners"); return 1 }
+    if ProcessDirectory.tty() != 1 {
+        std.sys.Stdio.eprintln("portwho: use an interactive terminal to confirm stopping processes")
+        return 2
+    }
+    let stamps = Map.new<u64, u64>()
+    let ports = Set.new<u64>()
+    for row in rows {
+        let stamp = ProcessDirectory.identity(row.pid)
+        if stamp == 0 {
+            std.sys.Stdio.eprintln("portwho: cannot safely stop PID ${row.pid}. Nothing stopped.")
+            return 1
+        }
+        let _old = stamps.insert(row.pid, stamp)
+        let _added = ports.insert(row.port)
+    }
+    // A signal stops the whole process, including its other listening sockets.
+    let before = scan(0, "", use_lsof, true)?
+    let affected: Vec<Listener> = []
+    for row in move before {
+        if stamps.contains(row.pid) { affected.push(move row) }
+    }
+    for row in rows {
+        if !affected.contains(row) { return changed() }
+    }
+    std.sys.Stdio.write_out(table(affected, true))?
+    let signal = if force { "SIGKILL" } else { "SIGTERM" }
+    let count = stamps.len()
+    let noun = if count == 1 { "process" } else { "processes" }
+    std.sys.Stdio.write_out("Stop $count $noun with $signal? [y/N] ")?
+    let answer = ProcessDirectory.key(0)
+    std.sys.Stdio.write_out("\n")?
+    if answer != 121 && answer != 89 { std.sys.Stdio.write_out("Cancelled.\n")?; return 1 }
+
+    let current = scan(0, "", use_lsof, true)?
+    for row in affected {
+        if !current.contains(row) { return changed() }
+    }
+    for row in current {
+        if stamps.contains(row.pid) && !affected.contains(row) { return changed() }
+    }
+    for pid in stamps.keys_view() {
+        if ProcessDirectory.identity(pid) != (stamps.lookup(pid) ?? 0) { return changed() }
+    }
+    for pid in stamps.keys_view() {
+        if ProcessDirectory.stop(pid, (stamps.lookup(pid) ?? 0), if force { 1 } else { 0 }) != 1 {
+            std.sys.Stdio.eprintln("portwho: could not stop PID $pid. Check remaining listeners.")
+            return 1
+        }
+    }
+    // Wait for shutdown without escalating. Check bindability even for hidden owners.
+    for attempt in 0..31 {
+        let ready = for port in ports.items_view() {
+            if ProcessDirectory.available(port) != 1 { break false }
+        } else { true }
+        if ready { break }
+        if attempt < 30 { let _wait = ProcessDirectory.pause(50) }
+    }
+    let result: u8 = 0
+    for port in ports.items_view() {
+        if ProcessDirectory.available(port) == 1 {
+            std.sys.Stdio.write_out("Port $port is free.\n")?
+        } else {
+            std.sys.Stdio.eprintln("portwho: sent $signal but cannot confirm port $port is free.")
+            result = 1
+        }
+    }
+    result
+}
+
+priv fn changed() -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("portwho: listener changed. Nothing stopped. Review again.")
+    1
+}

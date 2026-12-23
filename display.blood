@@ -37,10 +37,7 @@ priv fn table(rows: Vec<Listener>, full: bool) -> str {
     output.push("PROJECT\n")
     for row in rows {
         let pid = if row.pid == 0 { "-" } else { "${row.pid}" }
-        let root = if row.project.is_empty() { row.cwd } else { row.project }
-        let dir = if full { root.clone() } else {
-            try { std.path.file_name(root)? } catch { std.NotFound { .. } => root.clone(), }
-        }
+        let dir = if full { folder(row) } else { project_name(row) }
         column(mut output, "${row.port}", 5)
         column(mut output, pid, 7)
         column(mut output, cell(row.process), process_width)

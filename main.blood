@@ -1,6 +1,6 @@
 namespace portwho
 
-@derive(std.Json)
+@derive(std.Json, Eq)
 pub struct Listener {
     port: u64,
     address: str,
@@ -52,68 +52,7 @@ priv fn project_root(dir: str) -> str needs { std.sys.Fs } {
     fallback
 }
 
-priv const USAGE: str = "Usage: portwho [PORT] [--here | --project DIR] [--json | --pid | --full] [--lsof]\n"
-
-priv fn run() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, ProcessDirectory } fails { std.sys.IoError } {
-    let port: u64 = 0
-    let mode = ""
-    let project = ""
-    let need_path = false
-    let use_lsof = false
-    for arg in std.os.args() {
-        if need_path {
-            if arg.is_empty() || arg.starts_with("-") {
-                std.sys.Stdio.eprintln("portwho: expected a directory after --project")
-                return 2
-            }
-            project = arg.clone()
-            need_path = false
-        } else if arg == "--json" || arg == "--pid" || arg == "--full" {
-            if !mode.is_empty() {
-                std.sys.Stdio.eprintln("portwho: choose only one output format")
-                return 2
-            }
-            mode = arg.clone()
-        } else if arg == "--here" || arg == "--project" {
-            if !project.is_empty() {
-                std.sys.Stdio.eprintln("portwho: choose only one project")
-                return 2
-            }
-            if arg == "--here" { project = "." } else { need_path = true }
-        } else if arg == "--version" {
-            std.sys.Stdio.write_out("portwho 0.1.0\n")?
-            return 0
-        } else if arg == "--lsof" { use_lsof = true }
-        else if arg == "--help" || arg == "-h" {
-            std.sys.Stdio.write_out(USAGE)?
-            std.sys.Stdio.write_out("List listening TCP sockets and their local owners.\n\n  --here         Only the current Git worktree or project\n  --project DIR  Only the project containing DIR\n  --json         Machine-readable array with full paths\n  --pid          Unique visible owner PIDs, one per line\n  --full         Show complete project paths in the table\n  --lsof         Use lsof even when ss is available\n  --version      Print the version\n")?
-            return 0
-        } else {
-            let n = number(arg)
-            if n == 0 || n > 65535 || port != 0 {
-                std.sys.Stdio.eprintln(USAGE.trim())
-                return 2
-            }
-            port = n
-        }
-    }
-    if need_path {
-        std.sys.Stdio.eprintln("portwho: expected a directory after --project")
-        return 2
-    }
-    if !project.is_empty() {
-        let path = std.sys.Fs.resolve(project)?
-        if std.sys.Fs.stat(path)?.kind != .Dir {
-            std.sys.Stdio.eprintln("portwho: expected a project directory")
-            return 2
-        }
-        project = project_root(path)
-        if project.is_empty() {
-            std.sys.Stdio.eprintln("portwho: no Git or package root found for this directory")
-            return 2
-        }
-    }
-    let details = mode != "--pid" || !project.is_empty()
+priv fn scan(port: u64, project: str, use_lsof: bool, details: bool) -> Vec<Listener> needs { std.sys.Fs, std.sys.Process, ProcessDirectory } fails { std.sys.IoError } {
     let owners = if !use_lsof && exists("/proc/self") && (exists("/usr/bin/ss") || exists("/bin/ss")) {
         linux_listeners(port, details)?
     } else {
@@ -130,6 +69,95 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
         if a.port < b.port { .Less } else if a.port > b.port { .Greater }
         else if a.pid < b.pid { .Less } else if a.pid > b.pid { .Greater } else { .Equal }
     })
+    rows
+}
+
+priv const USAGE: str = "Usage: portwho [PORT] [--here | --project DIR] [--json | --pid | --full] [--lsof]\n       portwho watch [PORT] [--here | --project DIR]\n       portwho next PORT\n       portwho kill|free PORT... [--force]\n       portwho kill --here [--force]\n"
+
+priv fn run() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, ProcessDirectory } fails { std.sys.IoError } {
+    let action = ""
+    let force = false
+    let ports: Vec<u64> = []
+    let mode = ""
+    let project = ""
+    let need_path = false
+    let use_lsof = false
+    for arg in std.os.args() {
+        if need_path {
+            if arg.is_empty() || arg.starts_with("-") {
+                std.sys.Stdio.eprintln("portwho: expected a directory after --project")
+                return 2
+            }
+            project = arg.clone()
+            need_path = false
+        } else if arg == "watch" || arg == "kill" || arg == "free" || arg == "next" {
+            if !action.is_empty() || !ports.is_empty() { std.sys.Stdio.eprintln(USAGE); return 2 }
+            action = arg.clone()
+        } else if arg == "--force" { force = true }
+        else if arg == "--json" || arg == "--pid" || arg == "--full" {
+            if !mode.is_empty() {
+                std.sys.Stdio.eprintln("portwho: choose only one output format")
+                return 2
+            }
+            mode = arg.clone()
+        } else if arg == "--here" || arg == "--project" {
+            if !project.is_empty() {
+                std.sys.Stdio.eprintln("portwho: choose only one project")
+                return 2
+            }
+            if arg == "--here" { project = "." } else { need_path = true }
+        } else if arg == "--version" {
+            std.sys.Stdio.write_out("portwho 0.2.0\n")?
+            return 0
+        } else if arg == "--lsof" { use_lsof = true }
+        else if arg == "--help" || arg == "-h" {
+            std.sys.Stdio.write_out(USAGE)?
+            std.sys.Stdio.write_out("Inspect local TCP listeners. In a terminal, use arrows, / to search, K to stop, O to open and Q to quit.\n  watch          Refresh live every second\n  next PORT      Find a bindable TCP port starting at PORT\n  kill, free     Review and confirm before sending SIGTERM to each owner\n  --force        Send SIGKILL instead, still with confirmation\n\n  --here         Only the current Git worktree or project\n  --project DIR  Only the project containing DIR\n  --json         Machine-readable array with full paths\n  --pid          Unique visible owner PIDs, one per line\n  --full         Show complete project paths in the table\n  --lsof         Use lsof even when ss is available\n  --version      Print the version\n")?
+            return 0
+        } else {
+            let n = number(arg)
+            if n == 0 || n > 65535 || (!ports.is_empty() && action != "kill" && action != "free") {
+                std.sys.Stdio.eprintln(USAGE.trim())
+                return 2
+            }
+            ports.push(n)
+        }
+    }
+    if need_path {
+        std.sys.Stdio.eprintln("portwho: expected a directory after --project")
+        return 2
+    }
+    let port = if ports.is_empty() { 0u64 } else { ports[0] }
+    let stopping = action == "kill" || action == "free"
+    if (force && !stopping) || (!action.is_empty() && !mode.is_empty()) ||
+        (stopping && port == 0 && project.is_empty()) ||
+        (action == "next" && (port == 0 || !project.is_empty() || use_lsof)) {
+        std.sys.Stdio.eprintln(USAGE.trim())
+        return 2
+    }
+    if action == "next" { return next_port(port)? }
+    if !project.is_empty() {
+        let path = std.sys.Fs.resolve(project)?
+        if std.sys.Fs.stat(path)?.kind != .Dir {
+            std.sys.Stdio.eprintln("portwho: expected a project directory")
+            return 2
+        }
+        project = project_root(path)
+        if project.is_empty() {
+            std.sys.Stdio.eprintln("portwho: no Git or package root found for this directory")
+            return 2
+        }
+    }
+    let details = mode != "--pid" || !project.is_empty()
+    if stopping { return stop_selection(ports, project, force, use_lsof)? }
+    if mode.is_empty() && ProcessDirectory.tty() == 1 {
+        return dashboard(port, project, use_lsof, action == "watch")?
+    }
+    if action == "watch" {
+        std.sys.Stdio.eprintln("portwho: watch needs an interactive terminal")
+        return 2
+    }
+    let rows = scan(port, project, use_lsof, details)?
     let output = if mode == "--json" { std.json.encode(rows) }
         else if mode == "--pid" { pids(rows) }
         else { table(rows, mode == "--full") }

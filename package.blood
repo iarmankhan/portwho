@@ -1,9 +1,9 @@
 Package {
     name: "portwho"
-    version: "0.1.0"
+    version: "0.2.0"
     entry: "portwho.main"
     ffi: Ffi {
-        symbols: ["portwho_cwd"]
-        common: Link { c_sources: ["cwd.c"] }
+        symbols: ["pw_tty", "pw_key", "pw_width", "pw_height", "pw_identity", "pw_age", "pw_stop", "pw_available", "pw_pause", "portwho_cwd"]
+        common: Link { c_sources: ["cwd.c", "terminal.c", "control.c"] }
     }
 }

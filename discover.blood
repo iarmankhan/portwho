@@ -80,6 +80,15 @@ pub fn linux_listeners(port: u64, details: bool) -> Vec<Listener> needs { std.sy
 }
 
 pub extern service ProcessDirectory {
+    fn tty() -> u64 = "pw_tty"
+    fn key(timeout_ms: u64) -> u64 = "pw_key"
+    fn width() -> u64 = "pw_width"
+    fn height() -> u64 = "pw_height"
+    fn identity(pid: u64) -> u64 = "pw_identity"
+    fn age(pid: u64) -> u64 = "pw_age"
+    fn stop(pid: u64, stamp: u64, force: u64) -> u64 = "pw_stop"
+    fn available(port: u64) -> u64 = "pw_available"
+    fn pause(ms: u64) -> u64 = "pw_pause"
     fn cwd(pid: u64, mut path: [u8]) -> u64 = "portwho_cwd"
 }
 

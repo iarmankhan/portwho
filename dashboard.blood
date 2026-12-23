@@ -1,0 +1,189 @@
+namespace portwho
+
+priv fn duration(pid: u64) -> str needs { ProcessDirectory } {
+    if pid == 0 { return "-" }
+    let s = ProcessDirectory.age(pid)
+    if s >= 86400 { "${s/86400}d ${s/3600%24}h" }
+    else if s >= 3600 { "${s/3600}h ${s/60%60}m" }
+    else if s >= 60 { "${s/60}m ${s%60}s" }
+    else { "${s}s" }
+}
+
+priv fn folder(row: Listener) -> str {
+    if row.project.is_empty() { row.cwd.clone() } else { row.project.clone() }
+}
+
+priv fn project_name(row: Listener) -> str {
+    let path = folder(row)
+    try { std.path.file_name(path)? } catch { std.NotFound { .. } => path.clone(), }
+}
+
+priv fn branch(path: str) -> str needs { std.sys.Process, std.sys.Fs } {
+    if path.is_empty() || !checkout(path) { return "-" }
+    try { command("/usr/bin/git", ["-C", path.clone(), "symbolic-ref", "--short", "HEAD"], false)?.trim() }
+    catch { std.sys.IoError { .. } => "-", }
+}
+
+priv fn open_project(row: Listener) -> str needs { std.sys.Process, std.sys.Fs } {
+    let path = folder(row)
+    if !path.starts_with("/") { return "No project directory found" }
+    let error = "Could not open project"
+    let info = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return error, }
+    if info.kind != .Dir { return error }
+    let _out = try {
+        if std.os.macos() { command("/usr/bin/open", ["-a", "Finder", path.clone()], false)? }
+        else { command("/usr/bin/xdg-open", [path.clone()], false)? }
+    } catch { std.sys.IoError { .. } => return error, }
+    "Opened ${cell(path)}"
+}
+
+priv fn clipped(value: str, width: u64) -> str {
+    let text = cell(value)
+    if std.text.str_width(text) <= width { return text }
+    let end = text.floor_char_boundary(std.num.min(text.len(), width-1))
+    while end > 0 && std.text.str_width(text[..end]) >= width { end = text.floor_char_boundary(end-1) }
+    "${text[..end]}…"
+}
+
+priv fn card(row: Listener, width: u64) -> str needs { std.sys.Process, std.sys.Fs, ProcessDirectory } {
+    let room = width-18
+    let pid = if row.pid == 0 { "-" } else { "${row.pid}" }
+    let name = clipped(row.process, room)
+    let project = clipped(project_name(row), room)
+    let ref = clipped(branch(row.project), room)
+    let title = "  \x1b[1;31m●\x1b[0m  \x1b[1mPort ${row.port} is occupied\x1b[0m\n\n"
+    let details = "     Process    $name\n     Project    $project\n     Branch     \x1b[36m$ref\x1b[0m\n"
+    "$title${details}     PID        $pid\n     Running    ${duration(row.pid)}\n\n"
+}
+
+priv fn matches(row: Listener, query: str) -> bool {
+    if query.is_empty() { return true }
+    std.text.ascii_lower_str("${row.port} ${row.pid} ${row.process} ${row.address} ${folder(row)}").contains(query)
+}
+
+priv fn refreshed_cursor(rows: Vec<Listener>, selected: Listener, query: str) -> u64 {
+    let index = 0u64
+    for row in rows {
+        if !matches(row, query) { continue }
+        if row.port == selected.port && row.pid == selected.pid && row.address == selected.address { return index }
+        index += 1
+    }
+    0
+}
+
+priv struct Panel {
+    cursor: u64 = 0,
+    search: str = "",
+    editing: bool = false,
+    message: str = "",
+}
+
+priv fn listing(rows: Vec<Listener>, indices: Vec<u64>, view: Panel, width: u64, height: u64, watch: bool) -> str
+    needs { ProcessDirectory } {
+    let live = if watch { "  LIVE" } else { "" }
+    let info = if indices.is_empty() { "No matches" } else { "${view.cursor+1}/${indices.len()}" }
+    let out = "  \x1b[1;36mPORTWHO\x1b[0m$live    $info\n\n"
+    let spacious = width >= 60
+    let process = if spacious { 16u64 } else { 9u64 }
+    let project = if spacious { width-52 } else { width-25 }
+    out.push("    PORT   ")
+    column(mut out, "PROCESS", process)
+    column(mut out, "PROJECT", project)
+    if spacious { out.push("PID       UPTIME") }
+    out.push("\n")
+    let page = height-7
+    let first = view.cursor/page*page
+    for i in first..std.num.min(indices.len(), first+page) {
+        let row = rows[indices[i]]
+        out.push(if i == view.cursor { "  \x1b[1;36m› " } else { "    " })
+        column(mut out, "${row.port}", 5)
+        column(mut out, clipped(row.process, process), process)
+        column(mut out, clipped(project_name(row), project), project)
+        if spacious {
+            column(mut out, if row.pid == 0 { "-" } else { "${row.pid}" }, 8)
+            out.push(clipped(duration(row.pid), 10))
+        }
+        out.push("\x1b[0m\n")
+    }
+    out.push("\n")
+    if view.editing || !view.search.is_empty() {
+        let marker = if view.editing { "▏" } else { "" }
+        let query = if view.search.is_empty() { "" } else { clipped(view.search, width-6) }
+        out.push("  / $query$marker\n")
+    } else if !indices.is_empty() {
+        let row = rows[indices[view.cursor]]
+        out.push("  \x1b[2m${clipped("${row.address}:${row.port}  ·  ${folder(row)}",width-3)}\x1b[0m\n")
+    }
+    out
+}
+
+priv fn dashboard(port: u64, project: str, use_lsof: bool, watch: bool) -> u8
+    needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, ProcessDirectory } fails { std.sys.IoError } {
+    let rows = scan(port, project, use_lsof, true)?
+    let view = Panel {}
+    let previous: u64 = 0
+    while true {
+        let width = ProcessDirectory.width()
+        let height = ProcessDirectory.height()
+        if width < 36 || height < 11 {
+            std.sys.Stdio.eprintln("portwho: enlarge the terminal or use --full")
+            return 1
+        }
+        let indices: Vec<u64> = []
+        let query = std.text.ascii_lower_str(view.search)
+        for i in 0..rows.len() {
+            if matches(rows[i], query) { indices.push(i) }
+        }
+        if view.cursor >= indices.len() { view.cursor = 0 }
+        let detail = port != 0 && rows.len() == 1 && !view.editing && query.is_empty()
+        let vacant = port != 0 && rows.is_empty() && !view.editing && query.is_empty()
+        let out = if vacant {
+            if ProcessDirectory.available(port) == 1 { "  \x1b[1;32m●\x1b[0m  Port $port is free.\n\n" }
+            else { "  No matching listener on $port.\n\n" }
+        } else if detail { card(rows[0], width) } else { listing(rows, indices, view, width, height, watch) }
+        if !view.message.is_empty() { out.push("  ${clipped(view.message,width-3)}\n") }
+        if view.editing { out.push("  Enter Apply    Esc Clear") }
+        else if indices.is_empty() {
+            if query.is_empty() { out.push("  [R] Refresh    [Q] Quit") }
+            else { out.push("  / Find   Esc Clear   Q Quit") }
+        } else {
+            if !detail && width >= 68 { out.push("  ↑↓ Move   / Find  ") }
+            if width >= 48 { out.push("  [\x1b[36mK\x1b[0m] Stop    [\x1b[36mO\x1b[0m] Open project    [\x1b[36mQ\x1b[0m] Quit") }
+            else { out.push("  / Find   K Stop   O Open   Q Quit") }
+        }
+        if previous > 0 { std.sys.Stdio.write_out("\r\x1b[${previous}A\x1b[J")? }
+        std.sys.Stdio.write_out(out)?
+        previous = out.split("\n").len()-1
+        let key = ProcessDirectory.key(if watch { 1000 } else { 60000 })
+        if key == 3 || key == 4 || (!view.editing && (key == 'q' || key == 'Q')) {
+            std.sys.Stdio.write_out("\n")?
+            return 0
+        }
+        view.message = ""
+        if (key == 0 && watch) || (!view.editing && (key == 'r' || key == 'R')) {
+            let fresh = scan(port, project, use_lsof, true)?
+            if !indices.is_empty() { view.cursor = refreshed_cursor(fresh, rows[indices[view.cursor]], query) }
+            rows = move fresh
+        } else if key == 27 { view = Panel {} }
+        else if view.editing {
+            if key == 10 || key == 13 { view.editing = false }
+            else if key == 8 || key == 127 {
+                if !view.search.is_empty() { view.search = view.search[..view.search.len()-1].clone() }
+            } else if key >= 32 && key < 127 && view.search.len() < width-6 {
+                view.search.push(try { std.text.from_utf8([key.to_u8()])? } catch { std.Malformed { .. } => continue, })
+            }
+            view.cursor = 0
+        } else if key == '/' { view.editing = true }
+        else if !indices.is_empty() {
+            let row = rows[indices[view.cursor]]
+            if key == 256 && view.cursor > 0 { view.cursor -= 1 }
+            else if key == 257 && view.cursor+1 < indices.len() { view.cursor += 1 }
+            else if key == 'o' || key == 'O' { view.message = open_project(row) }
+            else if key == 'k' || key == 'K' {
+                std.sys.Stdio.write_out("\n\n")?
+                return stop_rows([row.clone()], false, use_lsof)?
+            }
+        }
+    }
+    0
+}
