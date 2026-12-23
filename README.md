@@ -71,6 +71,17 @@ Run `blood check`, `blood lint`, `blood test`, build the release, then run `pyth
 
 ## Timing the workflow
 
+### Apple silicon
+
+On an Apple silicon Mac, replacing the second `lsof` call with `proc_pidinfo` reduced median wall time by 39% for one port and 47% for all listeners. The last column shows plain `lsof` during the updated run. Portwho also resolves the project and formats JSON.
+
+| Query | Previous (a32c0f5) | Updated (2dbe8f1) | Plain lsof |
+| --- | ---: | ---: | ---: |
+| One port | 133.484 ms | 81.705 ms | 80.367 ms |
+| All listeners | 148.974 ms | 78.428 ms | 77.129 ms |
+
+These medians come from separate runs of `python3 scripts/benchmark.py` on the same Mac, with one warmup and 21 measured rounds per workload. The earlier run measured plain `lsof` at 78.716 ms and 75.020 ms respectively. The native integration checks passed for both builds. The v0.1.0 download predates this change.
+
 ### Linux lsof fallback
 
 In a [21-round comparison](benchmarks/linux-lsof.csv) on Linux x86-64, switching from a second `lsof` call to direct directory lookup reduced median wall time from 302.110 to 157.884 ms for one port and from 358.178 to 160.299 ms for all listeners. Both builds used Blood 0.0.19 with a generic CPU target. The default Linux backend still uses `ss`. These results apply to the fallback only.
