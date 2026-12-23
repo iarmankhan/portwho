@@ -22,3 +22,14 @@ Results reflect a snapshot. Permissions and namespaces limit what the OS exposes
 ## Verification
 
 Run `blood check`, `blood lint`, `blood test`, build the release, then run `python3 scripts/verify.py`. The latter requires Git and Python 3, plus both `ss` and `lsof` on Linux. It opens temporary loopback listeners in separate Git worktrees, compares PID, directory and filter results against the actual processes, checks an idle socket and checks manifest fallback. The temporary servers exit when the test closes their stdin.
+
+## Timing the workflow
+
+Median wall time in milliseconds on one Linux x86-64 system. The Portwho command uses the `ss` backend here. It adds JSON output and project lookup to the raw listener list. The two baseline commands only identify listeners and processes.
+
+| Query | Portwho | ss 6.1.0 | lsof 4.95.0 |
+| --- | ---: | ---: | ---: |
+| One port | 94.882 | 94.747 | 174.611 |
+| All listeners | 91.030 | 84.921 | 166.859 |
+
+[Raw timings](benchmarks/linux.csv) include process startup and stdout capture. Run `python3 scripts/benchmark.py > local.csv` from this checkout after building. The script starts a temporary server, checks all tools identify its PID and port and checks Portwho's project root. It discards one warmup, then runs 21 rounds with shuffled tool order. Process counts, descriptor counts and permissions affect these commands. On this host Portwho was slower than raw `ss` and faster than `lsof`. This comparison measures the commands end to end and does not isolate language performance.

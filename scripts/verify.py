@@ -65,9 +65,11 @@ def verify(backend):
         with socket.socket() as idle:
             idle.bind(("127.0.0.1", 0))
             assert rows(*backend, str(idle.getsockname()[1])) == []
-        (base / ".git").mkdir()
+        nested = base / "src"
+        nested.mkdir()
+        (nested / ".git").mkdir()
         (base / "package.blood").touch()
-        with listener(base) as (pid, port):
+        with listener(nested) as (pid, port):
             row, = rows(*backend, str(port))
             assert row["project"] == str(base) and row["pid"] == pid
     print("Worktree, project, filter and bound-but-idle checks passed", backend or "default")

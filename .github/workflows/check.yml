@@ -28,3 +28,10 @@ jobs:
           blood build --release -o portwho
       - name: Verify listener ownership across Git worktrees
         run: python3 scripts/verify.py
+      - name: Benchmark and verify listener discovery
+        run: python3 scripts/benchmark.py > timings.csv
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: timings-${{ matrix.os }}
+          path: timings.csv
+          if-no-files-found: error
