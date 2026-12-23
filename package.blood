@@ -1,0 +1,5 @@
+Package {
+    name: "portwho"
+    version: "0.1.0"
+    entry: "portwho.main"
+}

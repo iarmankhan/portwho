@@ -1,0 +1,98 @@
+namespace portwho
+
+priv fn command(program: str, args: Vec<str>, empty_ok: bool) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(program)
+    for arg in args { std.sys.arg(mut cmd, arg) }
+    let out = std.sys.Process.run_status(cmd)?
+    if out.status == (std.sys.Exit.Code { code: 0 }) { return out.stdout }
+    if empty_ok && out.status == (std.sys.Exit.Code { code: 1 }) && out.stderr.is_empty() && out.stdout.is_empty() { return "" }
+    fail std.sys.IoError { kind: .Invalid, path: program.clone() }
+}
+
+priv fn listener(endpoint: str, pid: u64) -> Listener {
+    let split = endpoint.len()
+    while split > 0 && endpoint.byte(split - 1) != ':' { split -= 1 }
+    if split == 0 { return Listener { address: "", port: 0, pid: pid } }
+    Listener { address: endpoint[..split - 1].clone(), port: number(endpoint[split..]), pid: pid }
+}
+
+pub fn linux_listeners(port: u64) -> Vec<Listener> needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let args: Vec<str> = ["-H", "-ltnp"]
+    if port > 0 { args.push("sport"); args.push("="); args.push("$port") }
+    let rows: Vec<Listener> = []
+    let ss = if exists("/usr/bin/ss") { "/usr/bin/ss" } else { "/bin/ss" }
+    let output = command(ss, args, false)?
+    for line in output.lines() {
+        let fields = line.split(" ")
+        let pos: u64 = 0
+        let endpoint = ""
+        for field in fields {
+            if field.is_empty() { continue }
+            pos += 1
+            if pos == 4 { endpoint = field.clone(); break }
+        }
+        if endpoint.is_empty() { continue }
+        let owners = Set.new<u64>()
+        let parts = line.split(",pid=")
+        for i in 1..parts.len() {
+            let pid = number(parts[i].split(",")[0])
+            if pid > 0 { let _fresh = owners.insert(pid) }
+        }
+        if owners.is_empty() { let _fresh = owners.insert(0) }
+        for pid in owners.items_view() {
+            let row = listener(endpoint, pid)
+            if row.port == 0 || (port > 0 && row.port != port) { continue }
+            if pid != 0 {
+                row.cwd = try { std.sys.Fs.read_link("/proc/$pid/cwd")? } catch { std.sys.IoError { .. } => "-", }
+                row.process = try { std.sys.Fs.read_text("/proc/$pid/comm")?.trim() } catch {
+                    std.sys.IoError { .. } => "-",
+                    std.Malformed { .. } => "-",
+                }
+            }
+            rows.push(move row)
+        }
+    }
+    rows
+}
+
+pub fn lsof_listeners(port: u64) -> Vec<Listener> needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let rows: Vec<Listener> = []
+    let filter = if port == 0 { "-iTCP" } else { "-iTCP:$port" }
+    let program = if exists("/usr/sbin/lsof") { "/usr/sbin/lsof" } else { "/usr/bin/lsof" }
+    let output = command(program, ["-w", "-nP", filter, "-sTCP:LISTEN", "-F0pcn"], true)?
+    let pid: u64 = 0
+    let name = ""
+    let pids: Vec<str> = []
+    for field in output.split("\x00") {
+        let s = if field.starts_with("\n") { field[1..].clone() } else { field.clone() }
+        if s.starts_with("p") {
+            pid = number(s[1..])
+            name = ""
+            if pid > 0 { pids.push("$pid") }
+        } else if s.starts_with("c") { name = s[1..].clone() }
+        else if s.starts_with("n") && pid > 0 {
+            let row = listener(s[1..], pid)
+            if row.port == 0 || (port > 0 && row.port != port) { continue }
+            row.process = name.clone()
+            rows.push(move row)
+        }
+    }
+    if rows.is_empty() { return rows }
+    let dirs = command(program, ["-w", "-nP", "-a", "-p", std.text.join(pids, ","), "-d", "cwd", "-F0pn"], true)?
+    let roots = Map.new<u64, str>()
+    for field in dirs.split("\x00") {
+        let s = if field.starts_with("\n") { field[1..].clone() } else { field.clone() }
+        if s.starts_with("p") { pid = number(s[1..]) }
+        else if s.starts_with("n/") { roots.insert(pid, s[1..].clone()) }
+    }
+    for row in mut rows {
+        row.cwd = roots.lookup(row.pid) ?? ""
+    }
+    rows
+}
+
+test "IPv6 endpoint keeps the whole address" {
+    let row = listener("[::1]:8080", 42)
+    assert row.address == "[::1]"
+    assert row.port == 8080
+}

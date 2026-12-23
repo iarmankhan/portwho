@@ -1,0 +1,115 @@
+namespace portwho
+
+@derive(std.Json)
+pub struct Listener {
+    port: u64,
+    address: str,
+    pid: u64,
+    process: str = "",
+    cwd: str = "",
+    project: str = "",
+}
+
+pub fn number(s: str) -> u64 {
+    for ch in s.chars() { if ch < 48 || ch > 57 { return 0 } }
+    try { std.num.parse_u64(s)? } catch {
+        std.Malformed { .. } => 0u64,
+        std.Overflow { .. } => 0u64,
+    }
+}
+
+priv fn exists(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false, }
+}
+
+priv fn project_root(dir: str) -> str needs { std.sys.Fs } {
+    if !dir.starts_with("/") { return "" }
+    let here = dir.clone()
+    let fallback = ""
+    while here != "/" && !here.is_empty() {
+        // A linked Git worktree has a .git file instead of a directory.
+        if exists(std.path.join(here, ".git")) { return here }
+        if fallback.is_empty() {
+            for file in ["package.json", "Cargo.toml", "go.mod", "package.blood", "pyproject.toml"] {
+                if exists(std.path.join(here, file)) {
+                    fallback = here.clone()
+                    break
+                }
+            }
+        }
+        here = try { std.path.parent(here)? } catch { std.NotFound { .. } => break, }
+    }
+    fallback
+}
+
+priv fn cell(value: str) -> str {
+    if value.is_empty() { return "-" }
+    for ch in value.chars() {
+        if ch < 32 || (ch >= 127 && ch <= 159) {
+            let b = std.bytes.Bytes.new()
+            std.json.push_str_with(mut b, value, std.json.PutStrOptions { escape_del: true, escape_non_ascii: true })
+            return try { b.to_str()? } catch { std.Malformed { .. } => "-", }
+        }
+    }
+    value.clone()
+}
+
+priv fn table(rows: Vec<Listener>) -> str {
+    let output = "PORT\tPID\tPROCESS\tADDRESS\tPROJECT\n"
+    for row in rows {
+        let pid = if row.pid == 0 { "-" } else { "${row.pid}" }
+        let name = cell(row.process)
+        let addr = cell(row.address)
+        let root = cell(if row.project.is_empty() { row.cwd } else { row.project })
+        output.push("${row.port}\t$pid\t$name\t$addr\t$root\n")
+    }
+    output
+}
+
+priv fn run() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let port: u64 = 0
+    let json = false
+    let use_lsof = false
+    for arg in std.os.args() {
+        if arg == "--json" { json = true }
+        else if arg == "--lsof" { use_lsof = true }
+        else if arg == "--help" || arg == "-h" {
+            std.sys.Stdio.write_out("Usage: portwho [PORT] [--json] [--lsof]\nList local TCP listeners, process IDs and project roots.\n")?
+            return 0
+        } else {
+            let n = number(arg)
+            if n == 0 || n > 65535 || port != 0 {
+                std.sys.Stdio.eprintln("Usage: portwho [PORT] [--json] [--lsof]")
+                return 2
+            }
+            port = n
+        }
+    }
+    let rows = if !use_lsof && exists("/proc/self") && (exists("/usr/bin/ss") || exists("/bin/ss")) {
+        linux_listeners(port)?
+    } else {
+        lsof_listeners(port)?
+    }
+    for row in mut rows {
+        row.project = project_root(row.cwd)
+    }
+    rows.sort_by(|a, b| {
+        if a.port < b.port { .Less } else if a.port > b.port { .Greater }
+        else if a.pid < b.pid { .Less } else if a.pid > b.pid { .Greater } else { .Equal }
+    })
+    let output = if json { std.json.encode(rows) } else { table(rows) }
+    std.sys.Stdio.write_out(output)?
+    if json { std.sys.Stdio.write_out("\n")? }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try { run()? } catch {
+            std.sys.IoError { path, kind } => {
+                std.sys.Stdio.eprintln("portwho: $path ($kind)")
+                1
+            },
+        }
+    }
+}
