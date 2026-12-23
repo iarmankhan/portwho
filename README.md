@@ -15,7 +15,7 @@ Captured from a local fixture with two sockets in one Python process. Portwho on
 
 ## Install
 
-On Linux x86-64 or ARM64, install from [the Homebrew tap](https://github.com/iarmankhan/homebrew-tap/blob/main/Formula/portwho.rb).
+On Apple silicon (macOS 15+) or Linux x86-64 or ARM64, install from [the Homebrew tap](https://github.com/iarmankhan/homebrew-tap/blob/main/Formula/portwho.rb).
 
 ```sh
 brew install iarmankhan/tap/portwho
@@ -24,7 +24,7 @@ portwho --version
 
 ### Manual installation
 
-Get the archive and matching `.sha256` for your platform from [GitHub Releases](https://github.com/iarmankhan/portwho/releases). The Linux builds target Ubuntu 24.04 or compatible glibc systems. For example, on Linux x86-64, run these commands from the download directory.
+Get the archive and matching `.sha256` for your platform from [GitHub Releases](https://github.com/iarmankhan/portwho/releases). Use `macos-arm64` on Apple silicon. The Linux builds target Ubuntu 24.04 or compatible glibc systems. For example, on Linux x86-64, run these commands from the download directory.
 
 ```sh
 shasum -a 256 -c portwho-0.1.0-linux-x86_64.sha256
@@ -70,6 +70,8 @@ Results reflect a snapshot. Permissions and namespaces limit what the OS exposes
 Run `blood check`, `blood lint`, `blood test`, build the release, then run `python3 scripts/verify.py`. The latter requires Git and Python 3, plus both `ss` and `lsof` on Linux. It opens temporary loopback listeners in separate Git worktrees, compares PID, directory and filter results against the actual processes, checks an idle socket and checks manifest fallback. The temporary servers exit when the test closes their stdin.
 
 ## Timing the workflow
+
+On Apple silicon with macOS 27.2.1, Portwho v0.1.0 took a median of 126.2 ms for one port and 142.9 ms for all listeners. The corresponding `lsof` medians were 73.0 ms and 72.7 ms. Portwho uses `lsof` on macOS and adds project lookup and JSON formatting.
 
 Median wall time in milliseconds on two Linux x86-64 systems. Local results include socket inode verification. The earlier CI sample predates that check. Each new CI run uploads its own timings. The Portwho command uses the `ss` backend here. It adds JSON output and project lookup to the raw listener list. The two baseline commands only identify listeners and processes.
 
